@@ -34,4 +34,4 @@ jobs:
         run: python -m pytest -v
 
       - name: Validate CloudFormation
-        run: cfn-lint infrastrcture/template.yaml
+        run: cfn-lint infrastructure/template.yaml
