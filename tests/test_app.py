@@ -164,3 +164,6 @@ def test_duplicate_incident_id():
             },
             ConditionExpression="attribute_not_exists(incidentID)",
         )
+
+def test_ci_detects_failure():
+    assert 1 == 2
