@@ -28,7 +28,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
-          python -m pip install cf-lint
+          python -m pip install cfn-lint
 
       - name: Run Python tests
         run: python -m pytest -v
