@@ -1,10 +1,11 @@
-name: CloudOps Lambda Deployment 
+name: CloudOps Lambda CI-CD
 
-on: 
-  workflow_dispatch: 
-    inputs: 
-      confirm_deploy: 
-        description: "Type DEPLOY to enable deployment"
+# Manual execution only
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: "Type DEPLOY to request deployment"
         required: true
         default: "NO"
         type: string
@@ -12,26 +13,32 @@ on:
 permissions:
   contents: read
 
-concurrency: 
-  group: cloudops-lambda-production
-  cancel-in-progress: false 
+# Prevent overlapping workflow runs
+concurrency:
+  group: cloudops-production-deployment
+  cancel-in-progress: false
 
-jobs: 
+jobs:
+
+  # ==========================================
+  # JOB 1 - VALIDATE APPLICATION
+  # ==========================================
+
   validate:
-    name: Validate Application and Infrastructure
+    name: Test and Package
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
-    steps: 
-      - name: Checkout source
+    steps:
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      
-      - name: Install testing tools
+
+      - name: Install dependencies
         run: |
           python -m pip install -r requirements-dev.txt
           python -m pip install cfn-lint
@@ -39,74 +46,223 @@ jobs:
       - name: Run Python tests
         run: python -m pytest -v
 
-      - name: Validate CloudFormation 
+      - name: Validate CloudFormation
         run: cfn-lint infrastructure/template.yaml
 
-      - name: Verify main branch 
+      - name: Verify main branch
+        shell: bash
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Deployment preparation requires main"
-            exit 1
-          fi
-      
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+
+      # Package app.py using the existing Lambda handler
       - name: Build Lambda ZIP
+        shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p package
           cp src/app.py package/lambda_function.py
+
           cd package
           zip -q ../lambda-deployment.zip lambda_function.py
 
+      - name: Verify ZIP package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          unzip -t lambda-deployment.zip
+
+          unzip -Z1 lambda-deployment.zip \
+            | grep -Fx lambda_function.py
+
+          unzip -p lambda-deployment.zip lambda_function.py \
+            | grep -q 'def lambda_handler'
+
+      - name: Calculate package SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha256sum lambda-deployment.zip \
+            > lambda-deployment.sha256
+
+          sha256sum -c lambda-deployment.sha256
+
       - name: Upload deployment artifact
         uses: actions/upload-artifact@v4
-        with: 
+        with:
           name: cloudops-lambda-package
-          path: lambda-deployment.zip
+          path: |
+            lambda-deployment.zip
+            lambda-deployment.sha256
           retention-days: 1
-      
-  deploy :
+          if-no-files-found: error
+
+  # ==========================================
+  # JOB 2 - DEPLOY EXISTING LAMBDA
+  # ==========================================
+
+  deploy:
     name: Deploy Existing Lambda
     needs: validate
+
+    # SAFETY LOCK - DEPLOYMENT DISABLED
+    # Do not change without explicit approval.
     if: ${{ false }}
+
     runs-on: ubuntu-latest
-    environment: cloudops-production
     timeout-minutes: 10
 
-    permissions :
+    environment: cloudops-production
+
+    permissions:
       id-token: write
       contents: read
 
-    steps: 
+    steps:
       - name: Download validated artifact
         uses: actions/download-artifact@v4
-        with: 
+        with:
           name: cloudops-lambda-package
 
-      - name: Configure AWS credentials 
+      - name: Verify downloaded artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha256sum -c lambda-deployment.sha256
+          unzip -t lambda-deployment.zip
+
+      # GitHub OIDC - no AWS access keys
+      - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
-        with: 
+        with:
           role-to-assume: arn:aws:iam::911100425060:role/cloudops-github-deploy-role
           aws-region: ap-south-1
           role-session-name: CloudOpsDeploy
 
-      - name: Verify existing Lambda target 
-        run: |
-          aws lambda get-function-configuration \
-            --function-name cloudops-health-check \
-            --query '{Name:FunctionName,Runtime:Runtime,Handler:Handler,State:State,LastUpdateStatus:LastUpdateStatus}'
-      
-      - name: Update existing Lambda code
-        run: |
-          aws lambda update-function-code \
-          --function-name cloudops-health-check \
-          --zip-file fileb://lambda-deployment.zip
+      # ======================================
+      # PRE-DEPLOYMENT VERIFICATION
+      # ======================================
 
-      - name: wait for deployment completion
+      - name: Verify existing Lambda configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FUNCTION="cloudops-health-check"
+
+          NAME=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query FunctionName --output text)
+
+          RUNTIME=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query Runtime --output text)
+
+          HANDLER=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query Handler --output text)
+
+          STATE=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query State --output text)
+
+          UPDATE=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query LastUpdateStatus --output text)
+
+          test "$NAME" = "cloudops-health-check"
+          test "$RUNTIME" = "python3.13"
+          test "$HANDLER" = "lambda_function.lambda_handler"
+          test "$STATE" = "Active"
+          test "$UPDATE" = "Successful"
+
+          echo "Pre-deployment verification passed"
+
+      # ======================================
+      # UPDATE EXISTING LAMBDA
+      # ======================================
+
+      - name: Update Lambda code
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws lambda update-function-code \
+            --function-name cloudops-health-check \
+            --zip-file fileb://lambda-deployment.zip
+
+      - name: Wait for Lambda update
         run: |
           aws lambda wait function-updated \
-          --function-name cloudops-health-check
+            --function-name cloudops-health-check
 
-      - name: Verify function configuration
+      # ======================================
+      # POST-DEPLOYMENT VERIFICATION
+      # ======================================
+
+      - name: Verify Lambda deployment
+        shell: bash
         run: |
-          aws lambda get-function-configuration \
-          --function-name cloudops-health-check \
-          --query '{name:FunctionName,Runtime,Handler:Handler,State:State,LastUpdateStatus:LastUpdateStatus}'
+          set -euo pipefail
+
+          FUNCTION="cloudops-health-check"
+
+          STATE=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query State --output text)
+
+          UPDATE=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query LastUpdateStatus --output text)
+
+          ACTUAL_HASH=$(aws lambda get-function-configuration \
+            --function-name "$FUNCTION" \
+            --query CodeSha256 --output text)
+
+          EXPECTED_HASH=$(openssl dgst -sha256 -binary \
+            lambda-deployment.zip | openssl base64 -A)
+
+          test "$STATE" = "Active"
+          test "$UPDATE" = "Successful"
+          test "$ACTUAL_HASH" = "$EXPECTED_HASH"
+
+          echo "Lambda deployment verification passed"
+
+      # ======================================
+      # FUNCTIONAL HEALTH CHECK
+      # ======================================
+
+      - name: Verify HTTPS health endpoint
+        shell: bash
+        env:
+          HEALTH_URL: https://n2tzea1jqa.execute-api.ap-south-1.amazonaws.com/health
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          url = os.environ["HEALTH_URL"]
+
+          with urllib.request.urlopen(url, timeout=10) as r:
+              status_code = r.status
+              data = json.load(r)
+
+          assert status_code == 200
+          assert data["status"] == "healthy"
+          assert data["service"] == "cloudops-api"
+
+          print("CloudOps health check passed")
+          PY
+
+      - name: Deployment completed
+        run: |
+          echo "CloudOps Lambda deployment successful"
+          echo "Function: cloudops-health-check"
+          echo "Region: ap-south-1"
