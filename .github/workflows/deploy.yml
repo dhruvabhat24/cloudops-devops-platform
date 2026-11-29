@@ -7,9 +7,14 @@ on:
         description: "Type DEPLOY to enable deployment"
         required: true
         default: "NO"
+        type: string
 
 permissions:
   contents: read
+
+concurrency: 
+  group: cloudops-lambda-production
+  cancel-in-progress: false 
 
 jobs: 
   validate:
@@ -36,6 +41,13 @@ jobs:
 
       - name: Validate CloudFormation 
         run: cfn-lint infrastructure/template.yaml
+
+      - name: Verify main branch 
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Deployment preparation requires main"
+            exit 1
+          fi
       
       - name: Build Lambda ZIP
         run: |
@@ -75,6 +87,12 @@ jobs:
           role-to-assume: arn:aws:iam::911100425060:role/cloudops-github-deploy-role
           aws-region: ap-south-1
           role-session-name: CloudOpsDeploy
+
+      - name: Verify existing Lambda target 
+        run: |
+          aws lambda get-function-configuration \
+            --function-name cloudops-health-check \
+            --query '{Name:FunctionName,Runtime:Runtime,Handler:Handler,State:State,LastUpdateStatus:LastUpdateStatus}'
       
       - name: Update existing Lambda code
         run: |
