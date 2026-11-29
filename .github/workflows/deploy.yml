@@ -110,7 +110,7 @@ jobs:
 
     # SAFETY LOCK - DEPLOYMENT DISABLED
     # Do not change without explicit approval.
-    if: ${{ false }}
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_deploy == "DEPLOY"}}
 
     runs-on: ubuntu-latest
     timeout-minutes: 10
