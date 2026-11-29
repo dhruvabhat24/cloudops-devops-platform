@@ -15,9 +15,6 @@ jobs:
     steps:
       - name: Inspect OIDC identity
         shell: bash
-        env:
-          REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           python - <<'PY'
           import os
@@ -25,8 +22,13 @@ jobs:
           import base64
           import urllib.request
 
-          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-          token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+          token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+          if not url or not token:
+              raise RuntimeError(
+                  "OIDC request variables are unavailable. "
+                  "Ensure the job has 'permissions: id-token: write'."
+              )
 
           separator = "&" if "?" in url else "?"
           request = urllib.request.Request(
@@ -43,6 +45,16 @@ jobs:
               base64.urlsafe_b64decode(payload)
           )
 
-          for key in ("iss", "aud", "sub"):
-              print(key + ": " + str(claims.get(key)))
+          for key in (
+              "iss",
+              "aud",
+              "sub",
+              "repository",
+              "repository_id",
+              "repository_owner",
+              "repository_owner_id",
+              "ref",
+              "event_name",
+          ):
+              print(f"{key}: {claims.get(key)}")
           PY
