@@ -1,0 +1,94 @@
+name: CloudOps Lambda Deployment 
+
+on: 
+  workflow_dispatch: 
+    inputs: 
+      confirm_deploy: 
+        description: "Type DEPLOY to enable deployment"
+        required: true
+        default: "NO"
+
+permissions:
+  contents: read
+
+jobs: 
+  validate:
+    name: Validate Application and Infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps: 
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      
+      - name: Install testing tools
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip install cfn-lint
+
+      - name: Run Python tests
+        run: python -m pytest -v
+
+      - name: Validate CloudFormation 
+        run: cfn-lint infrastructure/template.yaml
+      
+      - name: Build Lambda ZIP
+        run: |
+          mkdir -p package
+          cp src/app.py package/lambda_function.py
+          cd package
+          zip -q ../lambda-deployment.zip lambda_function.py
+
+      - name: Upload deployment artifact
+        uses: actions/upload-artifact@v4
+        with: 
+          name: cloudops-lambda-package
+          path: lambda-deployment.zip
+          retention-days: 1
+      
+  deploy :
+    name: Deploy Existing Lambda
+    needs: validate
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    environment: cloudops-production
+    timeout-minutes: 10
+
+    permissions :
+      id-token: write
+      contents: read
+
+    steps: 
+      - name: Download validated artifact
+        uses: actions/download-artifact@v4
+        with: 
+          name: cloudops-lambda-package
+
+      - name: Configure AWS credentials 
+        uses: aws-actions/configure-aws-credentials@v4
+        with: 
+          role-to-assume: arn:aws:iam::911100425060:role/cloudops-github-deploy-role
+          aws-region: ap-south-1
+          role-session-name: CloudOpsDeploy
+      
+      - name: Update existing Lambda code
+        run: |
+          aws lambda update-function-code \
+          --function-name cloudops-health-check \
+          --zip-file fileb://lambda-deployment.zip
+
+      - name: wait for deployment completion
+        run: |
+          aws lambda wait function-updated \
+          --function-name cloudops-health-check
+
+      - name: Verify function configuration
+        run: |
+          aws lambda get-function-configuration \
+          --function-name cloudops-health-check \
+          --query '{name:FunctionName,Runtime,Handler:Handler,State:State,LastUpdateStatus:LastUpdateStatus}'
