@@ -108,7 +108,7 @@ jobs:
     name: Deploy Existing Lambda
     needs: validate
 
-    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_deploy == "DEPLOY"}}
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_deploy == 'DEPLOY'}}
 
     runs-on: ubuntu-latest
     timeout-minutes: 10
