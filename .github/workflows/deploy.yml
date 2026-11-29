@@ -108,8 +108,6 @@ jobs:
     name: Deploy Existing Lambda
     needs: validate
 
-    # SAFETY LOCK - DEPLOYMENT DISABLED
-    # Do not change without explicit approval.
     if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_deploy == "DEPLOY"}}
 
     runs-on: ubuntu-latest
